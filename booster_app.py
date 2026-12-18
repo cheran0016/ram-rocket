@@ -113,6 +113,87 @@ def _lerp_color(c1: str, c2: str, t: float) -> str:
     return "#%02x%02x%02x" % tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
 
 
+class HoverButton(tk.Button):
+    """Flat button with hover and press feedback and a real disabled look."""
+
+    def __init__(self, master, *, bg: str, hover: str, pressed: str, fg: str,
+                 disabled_bg: str, disabled_fg: str, **kw) -> None:
+        self._palette = {"normal": bg, "hover": hover, "pressed": pressed}
+        self._fg = fg
+        self._disabled_bg = disabled_bg
+        self._disabled_fg = disabled_fg
+        self._hovered = False
+        kw.update(bg=bg, fg=fg, activebackground=pressed, activeforeground=fg,
+                  relief="flat", bd=0, highlightthickness=0, cursor="hand2")
+        super().__init__(master, **kw)
+        self.bind("<Enter>", self._on_enter, add="+")
+        self.bind("<Leave>", self._on_leave, add="+")
+        self.bind("<ButtonPress-1>", self._on_press, add="+")
+        self.bind("<ButtonRelease-1>", self._on_release, add="+")
+        self._apply_state()
+
+    def _enabled(self) -> bool:
+        try:
+            return str(self.cget("state")) == "normal"
+        except tk.TclError:
+            return False
+
+    def _paint(self, state: str) -> None:
+        if not self._enabled():
+            return
+        try:
+            tk.Button.configure(self, bg=self._palette[state],
+                                activebackground=self._palette["pressed"])
+        except tk.TclError:
+            pass
+
+    def _apply_state(self) -> None:
+        try:
+            if self._enabled():
+                tk.Button.configure(self, bg=self._palette["hover" if self._hovered else "normal"],
+                                    fg=self._fg, activebackground=self._palette["pressed"],
+                                    activeforeground=self._fg)
+            else:
+                tk.Button.configure(self, bg=self._disabled_bg, fg=self._disabled_fg,
+                                    activebackground=self._disabled_bg,
+                                    activeforeground=self._disabled_fg)
+        except tk.TclError:
+            pass
+
+    def set_palette(self, bg: str, hover: str, pressed: str, fg: str,
+                    disabled_bg: str, disabled_fg: str) -> None:
+        self._palette = {"normal": bg, "hover": hover, "pressed": pressed}
+        self._fg = fg
+        self._disabled_bg = disabled_bg
+        self._disabled_fg = disabled_fg
+        self._apply_state()
+
+    def configure(self, cnf=None, **kw):
+        if isinstance(cnf, dict):
+            kw = {**cnf, **kw}
+            cnf = None
+        result = tk.Button.configure(self, cnf, **kw)
+        if "state" in kw:
+            self._apply_state()
+        return result
+
+    config = configure
+
+    def _on_enter(self, _event) -> None:
+        self._hovered = True
+        self._paint("hover")
+
+    def _on_leave(self, _event) -> None:
+        self._hovered = False
+        self._paint("normal")
+
+    def _on_press(self, _event) -> None:
+        self._paint("pressed")
+
+    def _on_release(self, _event) -> None:
+        self._paint("hover" if self._hovered else "normal")
+
+
 class RocketApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -145,6 +226,11 @@ class RocketApp:
         self._auto_job = None
         self._scanning = False
         self._cleaning = False
+        self._ind_x: float | None = None
+        self._ind_w = 0.0
+        self._ind_seq = 0
+        self._tab_ready = False
+        self._settings_card: tk.Frame | None = None
 
         # feature state
         self.hist_ram: list[float] = []
@@ -237,23 +323,28 @@ class RocketApp:
         title = tk.Label(head, text="RAM Rocket", font=("Segoe UI", 14, "bold"),
                          fg=p["text"], bg=p["bg"])
         title.pack(side="left")
+        admin = core.is_admin()
         badge = tk.Label(
-            head, text="Administrator" if core.is_admin() else "Limited mode",
-            font=("Segoe UI", 8), fg=p["muted"], bg=p["bg"])
+            head, text="Administrator" if admin else "Limited mode",
+            font=("Segoe UI", 8), fg=p["accent"] if admin else p["muted"],
+            bg=p["card"], padx=8, pady=2)
         badge.pack(side="left", padx=(10, 0), pady=4)
-        if not core.is_admin():
+        if not admin:
             admin_btn = tk.Label(head, text="run as admin", font=("Segoe UI", 8, "underline"),
                                  fg=p["accent"], bg=p["bg"], cursor="hand2")
             admin_btn.pack(side="left", padx=(6, 0))
             admin_btn.bind("<Button-1>", lambda e: self._relaunch_admin())
+            self._hover_label(admin_btn, p["accent"], p["accent_hi"])
+        close = tk.Label(head, text="\u2715", font=("Segoe UI", 11),
+                         fg=p["muted"], bg=p["bg"], cursor="hand2", padx=3)
+        close.pack(side="right")
+        close.bind("<Button-1>", lambda e: self._on_close())
+        self._hover_label(close, p["muted"], p["text"])
         gear = tk.Label(head, text="\u2699 Settings", font=("Segoe UI", 9),
                         fg=p["muted"], bg=p["bg"], cursor="hand2")
         gear.pack(side="right", padx=(0, 12))
         gear.bind("<Button-1>", lambda e: self._open_settings())
-        close = tk.Label(head, text="\u2715", font=("Segoe UI", 11),
-                         fg=p["muted"], bg=p["bg"], cursor="hand2")
-        close.pack(side="right")
-        close.bind("<Button-1>", lambda e: self._on_close())
+        self._hover_label(gear, p["muted"], p["text"])
         for w in (head, title, badge):
             w.bind("<Button-1>", self._drag_start)
             w.bind("<B1-Motion>", self._drag_move)
@@ -329,14 +420,15 @@ class RocketApp:
 
     def _build_stats(self) -> None:
         p = self.pal
-        strip = tk.Frame(self.root, bg=p["card"])
+        strip = tk.Frame(self.root, bg=p["card"], highlightthickness=1,
+                         highlightbackground=p["card2"])
         strip.pack(fill="x", padx=16, pady=(2, 8))
         self.used_lbl = tk.Label(strip, text="--", font=("Segoe UI", 20, "bold"),
                                  fg=p["text"], bg=p["card"])
         self.used_lbl.pack(side="left", padx=(14, 8), pady=8)
         self.pct_lbl = tk.Label(strip, text="", font=("Segoe UI", 10),
                                 fg=p["muted"], bg=p["card"])
-        self.pct_lbl.pack(side="left", pady=(16, 0))
+        self.pct_lbl.pack(side="left", anchor="s", pady=(0, 11))
 
         right = tk.Frame(strip, bg=p["card"])
         right.pack(side="right", padx=(0, 12), pady=6)
@@ -421,6 +513,10 @@ class RocketApp:
 
     def _build_tabs(self) -> None:
         p = self.pal
+        self._ind_x = None
+        self._ind_w = 0.0
+        self._ind_seq = 0
+        self._tab_ready = False
         row = tk.Frame(self.root, bg=p["bg"])
         row.pack(fill="x", padx=16)
         self.tab_btns: dict[str, tk.Label] = {}
@@ -428,18 +524,90 @@ class RocketApp:
                            ("clean", "Clean"), ("startup", "Startup"),
                            ("space", "Space")):
             lbl = tk.Label(row, text=label, font=("Segoe UI", 10, "bold"),
-                           fg=p["muted"], bg=p["bg"], cursor="hand2")
-            lbl.pack(side="left", padx=(0, 2))
+                           fg=p["muted"], bg=p["bg"], cursor="hand2", padx=3, pady=4)
+            lbl.pack(side="left", padx=(0, 14))
             lbl.bind("<Button-1>", lambda e, k=key: self._show_tab(k))
+            lbl.bind("<Enter>", lambda e, k=key: self._tab_hover(k, True))
+            lbl.bind("<Leave>", lambda e, k=key: self._tab_hover(k, False))
             self.tab_btns[key] = lbl
-        # invisible spacer to measure positions
-        self.tab_indicator = tk.Frame(row, bg=p["accent"], height=2)
+        self.tab_indicator = tk.Frame(row, bg=p["accent"], height=3)
+        row.bind("<Configure>", lambda e: self._snap_indicator())
         self.tab_container = tk.Frame(self.root, bg=p["bg"])
-        self.tab_container.pack(fill="both", expand=True, padx=16, pady=(6, 12))
+        self.tab_container.pack(fill="both", expand=True, padx=16, pady=(2, 12))
         self.tabs: dict[str, tk.Frame] = {}
         for key in ("rocket", "memory", "clean", "startup", "space"):
             self.tabs[key] = tk.Frame(self.tab_container, bg=p["bg"])
         self._show_tab("rocket")
+        self.root.after_idle(self._snap_indicator)
+
+    def _snap_indicator(self, retry: int = 0) -> None:
+        lbl = self.tab_btns.get(self._active_tab)
+        if lbl is None or not lbl.winfo_exists():
+            return
+        w = lbl.winfo_width()
+        if w <= 1:
+            if retry < 25 and self.running:
+                self.root.after(20, lambda: self._snap_indicator(retry + 1))
+            return
+        x = lbl.winfo_x()
+        tw = max(12, w)
+        self._ind_x, self._ind_w = float(x), float(tw)
+        try:
+            self.tab_indicator.place(in_=lbl.master, x=x,
+                                     y=lbl.winfo_y() + lbl.winfo_height() - 3, width=tw)
+            self.tab_indicator.lift()
+        except tk.TclError:
+            pass
+
+    def _tab_hover(self, key: str, entered: bool) -> None:
+        lbl = self.tab_btns.get(key)
+        if lbl is None or not lbl.winfo_exists() or key == self._active_tab:
+            return
+        p = self.pal
+        lbl.config(fg=_lerp_color(p["muted"], p["text"], 0.55) if entered else p["muted"])
+
+    def _move_indicator(self, target: tk.Label, animate: bool) -> None:
+        tx = target.winfo_x()
+        tw = max(12, target.winfo_width())
+        ty = target.winfo_y() + target.winfo_height() - 3
+        if not animate or self._ind_x is None:
+            self._ind_x, self._ind_w = float(tx), float(tw)
+            try:
+                self.tab_indicator.place(in_=target.master, x=tx, y=ty, width=tw)
+                self.tab_indicator.lift()
+            except tk.TclError:
+                pass
+            return
+        sx, sw = self._ind_x, self._ind_w
+        t0 = time.perf_counter()
+        dur = 0.18
+        gen = self.gen
+        self._ind_seq += 1
+        seq = self._ind_seq
+
+        def step() -> None:
+            if not self.running or gen != self.gen or seq != self._ind_seq:
+                return
+            frac = min(1.0, (time.perf_counter() - t0) / dur)
+            e = 1.0 - (1.0 - frac) ** 3
+            x = sx + (tx - sx) * e
+            w = sw + (tw - sw) * e
+            self._ind_x, self._ind_w = x, w
+            try:
+                self.tab_indicator.place(in_=target.master, x=int(round(x)), y=ty,
+                                         width=max(12, int(round(w))))
+            except tk.TclError:
+                return
+            if frac < 1.0:
+                self.root.after(16, step)
+                return
+            self._ind_x, self._ind_w = float(tx), float(tw)
+            try:
+                self.tab_indicator.place(in_=target.master, x=tx, y=ty, width=tw)
+            except tk.TclError:
+                pass
+
+        step()
 
     def _show_tab(self, key: str) -> None:
         self._active_tab = key
@@ -451,9 +619,8 @@ class RocketApp:
         self.root.update_idletasks()
         lbl = self.tab_btns.get(key)
         if lbl is not None and lbl.winfo_exists():
-            self.tab_indicator.place(in_=lbl.master, x=lbl.winfo_x(),
-                                     y=lbl.winfo_y() + lbl.winfo_height() - 2,
-                                     width=lbl.winfo_width())
+            self._move_indicator(lbl, animate=self._tab_ready)
+        self._tab_ready = True
         if key == "memory":
             self._refresh_memory()
         elif key == "clean":
@@ -463,6 +630,60 @@ class RocketApp:
         elif key == "space":
             self._load_junk()
 
+    # --- ui helpers -----------------------------------------------------
+
+    def _btn_palette(self, primary: bool = False, theme: dict | None = None):
+        p = self.pal
+        if theme is not None:
+            base = theme["card2"]
+            return (base, _lerp_color(base, theme["accent"], 0.18),
+                    _lerp_color(base, "#000000", 0.20), theme["accent"])
+        if primary:
+            return (p["accent"], p["accent_hi"], _lerp_color(p["accent"], "#000000", 0.16),
+                    "#0c1114")
+        base = p["card2"]
+        return (base, _lerp_color(base, p["text"], 0.10),
+                _lerp_color(base, "#000000", 0.22), p["text"])
+
+    def _mk_button(self, parent, text: str, cmd, *, palette, font,
+                   padx: int = 0, pady: int = 0, state: str = "normal") -> HoverButton:
+        p = self.pal
+        base, hover, pressed, fg = palette
+        return HoverButton(parent, text=text, command=cmd, font=font, bg=base, hover=hover,
+                           pressed=pressed, fg=fg, disabled_bg=p["card2"],
+                           disabled_fg=p["muted"], padx=padx, pady=pady, state=state)
+
+    def _hover_label(self, widget: tk.Label, normal: str, hover: str) -> None:
+        widget.bind("<Enter>", lambda e: widget.config(fg=hover), add="+")
+        widget.bind("<Leave>", lambda e: widget.config(fg=normal), add="+")
+
+    def _grow_bar(self, canvas: tk.Canvas, target: int, color: str,
+                  delay: float = 0.0, gen: int | None = None) -> None:
+        if gen is None:
+            gen = self.gen
+        t_start = time.perf_counter() + delay
+        dur = 0.22
+
+        def step() -> None:
+            if not self.running or gen != self.gen or not canvas.winfo_exists():
+                return
+            now = time.perf_counter()
+            if now < t_start:
+                self.root.after(16, step)
+                return
+            frac = min(1.0, (now - t_start) / dur)
+            e = 1.0 - (1.0 - frac) ** 3
+            w = max(1, int(target * e))
+            try:
+                canvas.delete("fill")
+                canvas.create_rectangle(0, 0, w, 7, fill=color, outline="", tags="fill")
+            except tk.TclError:
+                return
+            if frac < 1.0:
+                self.root.after(16, step)
+
+        step()
+
     # --- rocket tab -----------------------------------------------------
 
     def _build_rocket_tab(self) -> None:
@@ -470,13 +691,8 @@ class RocketApp:
         t = self.tabs["rocket"]
 
         def mkbtn(parent, text, primary, cmd):
-            return tk.Button(
-                parent, text=text, font=("Segoe UI", 12, "bold"),
-                bg=p["accent"] if primary else p["card2"],
-                fg="#0c1114" if primary else p["text"],
-                activebackground=p["accent_hi"] if primary else p["card2"],
-                activeforeground="#0c1114" if primary else p["text"],
-                relief="flat", bd=0, cursor="hand2", pady=9, command=cmd)
+            return self._mk_button(parent, text, cmd, palette=self._btn_palette(primary),
+                                   font=("Segoe UI", 12, "bold"), pady=9)
 
         row = tk.Frame(t, bg=p["bg"])
         row.pack(fill="x", pady=(4, 6))
@@ -494,7 +710,9 @@ class RocketApp:
 
         self.log_txt = tk.Text(t, height=7, bg=p["card"], fg=p["text"],
                                font=("Consolas", 9), relief="flat", bd=0,
-                               wrap="word", state="disabled", padx=10, pady=8)
+                               wrap="word", state="disabled", padx=12, pady=10,
+                               highlightthickness=1, highlightbackground=p["card2"],
+                               selectbackground=p["card2"], insertbackground=p["text"])
         self.log_txt.pack(fill="both", expand=True, pady=(6, 0))
 
     def _game_btn_text(self) -> str:
@@ -513,15 +731,14 @@ class RocketApp:
                  fg=p["text"], bg=p["bg"]).pack(side="left")
 
         def small(text, cmd):
-            return tk.Button(head, text=text, font=("Segoe UI", 8), bg=p["card2"],
-                             fg=p["text"], activebackground=p["card2"],
-                             relief="flat", bd=0, cursor="hand2", padx=8,
-                             command=cmd)
+            return self._mk_button(head, text, cmd, palette=self._btn_palette(),
+                                   font=("Segoe UI", 8), padx=8)
 
         small("Trim idle", self._trim_only).pack(side="right")
         small("Refresh", self._refresh_memory).pack(side="right", padx=(0, 6))
 
-        list_frame = tk.Frame(t, bg=p["card"])
+        list_frame = tk.Frame(t, bg=p["card"], highlightthickness=1,
+                              highlightbackground=p["card2"])
         list_frame.pack(fill="both", expand=True, pady=(6, 0))
         self.mem_rows: list[dict] = []
         for _i in range(10):
@@ -556,6 +773,7 @@ class RocketApp:
         self._mem_busy = False
         try:
             max_rss = max((r["rss"] for r in rows), default=1) or 1
+            gen = self.gen
             for i, widgets in enumerate(self.mem_rows):
                 widgets["bar"].delete("all")
                 if i >= len(rows):
@@ -565,9 +783,9 @@ class RocketApp:
                 r = rows[i]
                 widgets["name"].config(text=r["name"][:24])
                 widgets["size"].config(text=core.format_bytes(r["rss"]))
-                w = int(200 * r["rss"] / max_rss)
-                widgets["bar"].create_rectangle(0, 0, max(2, w), 7,
-                                                fill=self.pal["accent"], outline="")
+                target = max(2, int(200 * r["rss"] / max_rss))
+                self._grow_bar(widgets["bar"], target, color=self.pal["accent"],
+                               delay=i * 0.018, gen=gen)
         except tk.TclError:
             pass
 
@@ -593,21 +811,20 @@ class RocketApp:
         head.pack(fill="x")
         tk.Label(head, text="Disk cleanup", font=("Segoe UI", 9, "bold"),
                  fg=p["text"], bg=p["bg"]).pack(side="left")
-        self.clean_btn = tk.Button(head, text="Clean selected", font=("Segoe UI", 8, "bold"),
-                                   bg=p["accent"], fg="#0c1114",
-                                   activebackground=p["accent_hi"],
-                                   relief="flat", bd=0, cursor="hand2", padx=10,
-                                   state="disabled", command=self._confirm_clean_disk)
+        self.clean_btn = self._mk_button(head, "Clean selected", self._confirm_clean_disk,
+                                         palette=self._btn_palette(True),
+                                         font=("Segoe UI", 8, "bold"), padx=10,
+                                         state="disabled")
         self.clean_btn.pack(side="right")
-        tk.Button(head, text="Scan", font=("Segoe UI", 8), bg=p["card2"], fg=p["text"],
-                  activebackground=p["card2"], relief="flat", bd=0, cursor="hand2",
-                  padx=8, command=self._start_clean_scan).pack(side="right", padx=(0, 6))
+        self._mk_button(head, "Scan", self._start_clean_scan, palette=self._btn_palette(),
+                        font=("Segoe UI", 8), padx=8).pack(side="right", padx=(0, 6))
 
         self.clean_note = tk.Label(t, text="Tick what to clean. Nothing is deleted until you confirm.",
                                    font=("Segoe UI", 8), fg=p["muted"], bg=p["bg"], anchor="w")
         self.clean_note.pack(fill="x", pady=(6, 4))
 
-        list_frame = tk.Frame(t, bg=p["card"])
+        list_frame = tk.Frame(t, bg=p["card"], highlightthickness=1,
+                              highlightbackground=p["card2"])
         list_frame.pack(fill="both", expand=True)
         self.clean_rows = {}
         for cid in core.CATEGORY_ORDER:
@@ -741,16 +958,16 @@ class RocketApp:
         head.pack(fill="x")
         tk.Label(head, text="Programs that start with Windows", font=("Segoe UI", 9, "bold"),
                  fg=p["text"], bg=p["bg"]).pack(side="left")
-        tk.Button(head, text="Refresh", font=("Segoe UI", 8), bg=p["card2"], fg=p["text"],
-                  activebackground=p["card2"], relief="flat", bd=0, cursor="hand2",
-                  padx=8, command=self._load_startup).pack(side="right")
+        self._mk_button(head, "Refresh", self._load_startup, palette=self._btn_palette(),
+                        font=("Segoe UI", 8), padx=8).pack(side="right")
         self.startup_note = tk.Label(t, text="Turning an item off stops it launching at boot; "
                                              "it stays installed and you can turn it back on.",
                                      font=("Segoe UI", 8), fg=p["muted"], bg=p["bg"],
                                      anchor="w", justify="left")
         self.startup_note.pack(fill="x", pady=(6, 4))
 
-        self.startup_list_canvas = tk.Canvas(t, bg=p["card"], highlightthickness=0)
+        self.startup_list_canvas = tk.Canvas(t, bg=p["card"], highlightthickness=1,
+                                             highlightbackground=p["card2"])
         self.startup_list_canvas.pack(fill="both", expand=True)
         self.startup_inner = tk.Frame(self.startup_list_canvas, bg=p["card"])
         self.startup_win = self.startup_list_canvas.create_window(
@@ -796,11 +1013,10 @@ class RocketApp:
             where = tk.Label(row, text=entry["where"], font=("Segoe UI", 7),
                              fg=p["muted"], bg=p["card"], anchor="w", width=11)
             where.pack(side="left")
-            btn = tk.Button(row, text="Turn off" if on else "Turn on",
-                            font=("Segoe UI", 8), bg=p["card2"], fg=p["text"],
-                            activebackground=p["card2"], relief="flat", bd=0,
-                            cursor="hand2", padx=8,
-                            command=lambda e=entry: self._toggle_startup(e))
+            btn = self._mk_button(row, "Turn off" if on else "Turn on",
+                                  lambda e=entry: self._toggle_startup(e),
+                                  palette=self._btn_palette(),
+                                  font=("Segoe UI", 8), padx=8)
             btn.pack(side="right")
             for w in (row, dot, name, where, btn):
                 w.bind("<MouseWheel>", self._startup_wheel)
@@ -825,21 +1041,23 @@ class RocketApp:
         head.pack(fill="x")
         tk.Label(head, text="Where your disk space went", font=("Segoe UI", 9, "bold"),
                  fg=p["text"], bg=p["bg"]).pack(side="left")
-        tk.Button(head, text="Scan folders", font=("Segoe UI", 8, "bold"), bg=p["card2"],
-                  fg=p["text"], activebackground=p["card2"], relief="flat", bd=0,
-                  cursor="hand2", padx=10, command=self._start_space_scan).pack(side="right")
+        self._mk_button(head, "Scan folders", self._start_space_scan,
+                        palette=self._btn_palette(), font=("Segoe UI", 8, "bold"),
+                        padx=10).pack(side="right")
         self.space_note = tk.Label(t, text="Click Scan folders. Typical folders are checked first.",
                                    font=("Segoe UI", 8), fg=p["muted"], bg=p["bg"], anchor="w")
         self.space_note.pack(fill="x", pady=(6, 4))
 
-        self.space_frame = tk.Frame(t, bg=p["card"])
+        self.space_frame = tk.Frame(t, bg=p["card"], highlightthickness=1,
+                                    highlightbackground=p["card2"])
         self.space_frame.pack(fill="both", expand=True)
 
         junk_head = tk.Frame(t, bg=p["bg"])
         junk_head.pack(fill="x", pady=(8, 0))
         tk.Label(junk_head, text="Known junk apps", font=("Segoe UI", 9, "bold"),
                  fg=p["text"], bg=p["bg"]).pack(side="left")
-        self.junk_frame = tk.Frame(t, bg=p["card"])
+        self.junk_frame = tk.Frame(t, bg=p["card"], highlightthickness=1,
+                                   highlightbackground=p["card2"])
         self.junk_frame.pack(fill="x", pady=(4, 0))
 
     def _start_space_scan(self) -> None:
@@ -867,7 +1085,8 @@ class RocketApp:
                      fg=p["muted"], bg=p["card"]).pack(pady=8)
             return
         max_b = max((r["bytes"] for r in rows), default=1) or 1
-        for r in rows:
+        gen = self.gen
+        for i, r in enumerate(rows):
             line = tk.Frame(self.space_frame, bg=p["card"])
             line.pack(fill="x", padx=10, pady=2)
             name = tk.Label(line, text=r["name"][:26], font=("Segoe UI", 9),
@@ -876,8 +1095,8 @@ class RocketApp:
             bar = tk.Canvas(line, width=210, height=7, bg=p["card2"],
                             highlightthickness=0)
             bar.pack(side="left", padx=(4, 8))
-            w = int(210 * r["bytes"] / max_b)
-            bar.create_rectangle(0, 0, max(2, w), 7, fill=p["accent"], outline="")
+            target = max(2, int(210 * r["bytes"] / max_b))
+            self._grow_bar(bar, target, self.pal["accent"], delay=i * 0.018, gen=gen)
             txt = core.format_bytes(r["bytes"]) + ("" if r["complete"] else "+")
             tk.Label(line, text=txt, font=("Consolas", 8), fg=p["muted"],
                      bg=p["card"], anchor="e", width=10).pack(side="right")
@@ -908,10 +1127,9 @@ class RocketApp:
             row.pack(fill="x", padx=10, pady=2)
             tk.Label(row, text=app["name"][:40], font=("Segoe UI", 9), fg=p["text"],
                      bg=p["card"], anchor="w").pack(side="left")
-            tk.Button(row, text="Uninstall", font=("Segoe UI", 8), bg=p["card2"],
-                      fg=p["text"], activebackground=p["card2"], relief="flat",
-                      bd=0, cursor="hand2", padx=8,
-                      command=lambda a=app: self._uninstall(a)).pack(side="right")
+            self._mk_button(row, "Uninstall", lambda a=app: self._uninstall(a),
+                            palette=self._btn_palette(), font=("Segoe UI", 8),
+                            padx=8).pack(side="right")
         if len(self.junk_apps) > 5:
             tk.Label(self.junk_frame, text=f"+ {len(self.junk_apps) - 5} more",
                      font=("Segoe UI", 8), fg=p["muted"], bg=p["card"]).pack(anchor="w", padx=10)
@@ -932,16 +1150,20 @@ class RocketApp:
     def _build_settings_overlay(self) -> None:
         p = self.pal
         self.settings_overlay = tk.Frame(self.root, bg=p["bg"])
-        card = tk.Frame(self.settings_overlay, bg=p["card"])
+        card = tk.Frame(self.settings_overlay, bg=p["card"], highlightthickness=1,
+                        highlightbackground=p["card2"])
+        self._settings_card = card
         card.pack(fill="both", expand=True, padx=22, pady=(56, 22))
 
         top = tk.Frame(card, bg=p["card"])
         top.pack(fill="x", padx=18, pady=(16, 4))
         tk.Label(top, text="Settings", font=("Segoe UI", 14, "bold"), fg=p["text"],
                  bg=p["card"]).pack(side="left")
-        tk.Label(top, text="Done \u2715", font=("Segoe UI", 9), fg=p["accent"],
-                 bg=p["card"], cursor="hand2").pack(side="right")
-        top.winfo_children()[-1].bind("<Button-1>", lambda e: self._close_settings())
+        done = tk.Label(top, text="Done \u2715", font=("Segoe UI", 9), fg=p["accent"],
+                        bg=p["card"], cursor="hand2")
+        done.pack(side="right")
+        done.bind("<Button-1>", lambda e: self._close_settings())
+        self._hover_label(done, p["accent"], p["accent_hi"])
         self.settings_overlay.bind("<Button-1>", lambda e: self._close_settings())
 
         # themes
@@ -952,11 +1174,11 @@ class RocketApp:
         for key in THEME_ORDER:
             th = THEMES[key]
             selected = self.settings["theme"] == key
-            b = tk.Button(trow, text=("●  " if selected else "○  ") + th["label"],
-                          font=("Segoe UI", 9, "bold" if selected else "normal"),
-                          bg=th["card2"], fg=th["accent"], activebackground=th["card2"],
-                          relief="flat", bd=0, cursor="hand2", padx=12, pady=6,
-                          command=lambda k=key: self._apply_theme(k))
+            b = self._mk_button(trow, ("●  " if selected else "○  ") + th["label"],
+                                lambda k=key: self._apply_theme(k),
+                                palette=self._btn_palette(theme=th),
+                                font=("Segoe UI", 9, "bold" if selected else "normal"),
+                                padx=12, pady=6)
             b.pack(side="left", padx=(0, 8))
 
         # toggles
@@ -1005,6 +1227,28 @@ class RocketApp:
         self.settings_open = True
         self.settings_overlay.place(x=0, y=0, relwidth=1, relheight=1)
         self.settings_overlay.lift()
+        card = self._settings_card
+        if card is not None and card.winfo_exists():
+            gen = self.gen
+            t0 = time.perf_counter()
+            dur = 0.16
+            top_from, top_to = 40, 56
+
+            def step() -> None:
+                if not self.running or gen != self.gen or not self.settings_open:
+                    return
+                try:
+                    if not card.winfo_exists():
+                        return
+                    frac = min(1.0, (time.perf_counter() - t0) / dur)
+                    e = 1.0 - (1.0 - frac) ** 3
+                    card.pack_configure(pady=(int(top_from + (top_to - top_from) * e), 22))
+                except tk.TclError:
+                    return
+                if frac < 1.0:
+                    self.root.after(16, step)
+
+            step()
 
     def _close_settings(self) -> None:
         self.settings_open = False
@@ -1209,8 +1453,10 @@ class RocketApp:
             else:
                 self._log_write(f"game mode: could not restore {state['name']}")
             self.game_state = None
-            self.game_btn.config(text=self._game_btn_text(), bg=self.pal["card2"],
-                                 fg=self.pal["text"])
+            self.game_btn.config(text=self._game_btn_text())
+            self.game_btn.set_palette(*self._btn_palette(False),
+                                      disabled_bg=self.pal["card2"],
+                                      disabled_fg=self.pal["muted"])
             return
         if self.busy:
             return
@@ -1234,8 +1480,10 @@ class RocketApp:
             self._log_write("game mode: no busy program found to raise (open a game first)")
             return
         self.game_state = {"pid": res["pid"], "name": res["name"], "old": res["old"]}
-        self.game_btn.config(text=self._game_btn_text(), bg=self.pal["accent"],
-                             fg="#0c1114")
+        self.game_btn.config(text=self._game_btn_text())
+        self.game_btn.set_palette(*self._btn_palette(True),
+                                  disabled_bg=self.pal["card2"],
+                                  disabled_fg=self.pal["muted"])
         self._log_write(f"game mode: {res['name']} raised to High priority")
         if not self.busy:
             self._begin_flight("boost")
@@ -1447,8 +1695,8 @@ class RocketApp:
     def _animate_result(self, now: float) -> None:
         if not self._res_freed_id:
             return
-        frac = min(1.0, (now - self._res_t0) / 0.6)
-        eased = 1.0 - (1.0 - frac) ** 3
+        frac = min(1.0, (now - self._res_t0) / 0.5)
+        eased = 1.0 - (1.0 - frac) ** 4
         val = int(self._res_freed * eased)
         try:
             self.bay.itemconfig(self._res_freed_id,

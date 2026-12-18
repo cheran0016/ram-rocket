@@ -16,7 +16,7 @@ Built with Python and tkinter. No accounts, no network calls, no telemetry.
 - **Clean tab** — disk cleanup with a scan first: temp files (older than 24h), browser caches, Windows Update leftovers, thumbnail cache, Recycle Bin, Windows.old, and Downloads shown view-only. Tick what you want and confirm — locked files are skipped, nothing is forced.
 - **Startup tab** — every program that starts with Windows, with an on/off switch per row (the same switch Task Manager uses).
 - **Space tab** — scans the biggest folders on C: and in your user folder; also lists known junk apps with an Uninstall button that opens their own uninstaller.
-- **Living panel** — live RAM usage bar, CPU/RAM readout with a small history graph, numbers counting up on the result.
+- **Living panel** — live RAM usage bar, CPU/RAM readout with a small history graph, numbers counting up on the result, hover and press feedback on every button, and a sliding underline on the tabs.
 - **Settings** — three themes (Mint, Amber, Ice), takeoff sound, close-to-tray, start with Windows, auto-boost every N minutes.
 - **Tray icon** — click to reopen; right-click for Boost now, Deep clean, Quit.
 
